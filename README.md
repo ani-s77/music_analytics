@@ -1,200 +1,313 @@
-# Billboard sleeper-hit analysis
+# Predicting Billboard Success from Early Spotify Performance
 
-This repository begins with a reproducible ingestion and manual metadata-audit
-workflow for studying delayed Billboard Hot 100 success.
+Can a song's first eight calendar weeks on the US Spotify chart predict whether
+it will later achieve sustained mainstream success?
 
-## Generate the CSV files
+This project combines weekly Spotify and Billboard Hot 100 chart histories to
+build a leakage-controlled prediction cohort. It treats the problem as a music
+product-analytics decision: given limited promotional resources, which tracks
+show early evidence that they may cross over into sustained mainstream success?
 
-Python 3 is the only requirement.
+The project is in active development. The data pipeline and analytical cohort
+are complete. Exploratory analysis, predictive modeling, and a Tableau dashboard
+are the next deliverables.
+
+## Current results
+
+The primary analysis sample contains 4,807 recording groups observed from 2017
+through 2021:
+
+| Metric | Result |
+| --- | ---: |
+| Eligible recordings | 4,807 |
+| Sustained Billboard successes | 129 |
+| Control recordings | 4,678 |
+| Baseline success rate | 2.68% |
+
+Early momentum and persistence show the strongest preliminary relationships
+with later success:
+
+| Early Spotify behavior | Sustained-success rate |
+| --- | ---: |
+| Charted in 1–2 of the first 8 weeks | 1.12% |
+| Charted in 7–8 of the first 8 weeks | 7.24% |
+| Improving rank trajectory | 13.43% |
+| Weekly streams grew at least 20% | 16.00% |
+| Persistent and improving rank | 18.07% |
+
+These are descriptive associations, not causal effects. The planned model will
+test whether the signals remain useful on later, unseen time periods.
+
+## Research design
+
+### Outcome
+
+**Sustained mainstream success** means that a recording appears in the
+Billboard Top 40 during at least four weeks in a rolling 12-week period.
+
+The binary modeling outcome is whether the recording first completes this
+condition during the 52 weeks following the Spotify observation window.
+
+### Observation and outcome windows
+
+For each Spotify URI:
+
+```text
+First Spotify week
+        |
+        |<------ 8 calendar weeks ------>|<-------- 52 weeks -------->|
+        |       feature window            |        outcome window      |
+        |                                 |
+        +------------------------- prediction date
+```
+
+The windows are half-open:
+
+- Feature window: `[spotify_first_week, spotify_first_week + 56 days)`
+- Outcome window: `[prediction_date, prediction_date + 364 days)`
+
+This prevents week nine from entering the early Spotify features and ensures
+that the feature and outcome windows do not overlap.
+
+### Control group
+
+The cohort begins with **every Spotify URI**, then left-joins Billboard outcomes.
+This retains two valid control types:
+
+1. Tracks that entered Billboard but did not achieve sustained Top 40 success.
+2. Tracks with no Billboard debut during the 52-week outcome window.
+
+Starting with the Spotify population is important. An inner join would remove
+Spotify-only tracks and create a control group containing only songs that had
+already reached Billboard.
+
+### Eligibility and leakage controls
+
+The primary cohort:
+
+- Requires a complete eight-week Spotify feature window.
+- Requires a complete 52-week Billboard outcome window.
+- Excludes tracks first observed on the first date of the Spotify archive.
+- Excludes recordings that had already achieved the outcome before prediction.
+- Excludes catalog tracks with Billboard history before their first observed
+  Spotify week.
+- Keeps only the earliest eligible Spotify URI for each matched recording group.
+
+The full cohort retains additional flags for baseline and stricter pre-Billboard
+sensitivity analyses.
+
+## Early Spotify features
+
+The pipeline calculates features using only information available before the
+prediction date:
+
+- Weeks charted and weeks missing during the first eight calendar weeks
+- Initial, final, best, worst, average, and median Spotify rank
+- Rank improvement and rank slope
+- Initial, final, total, average, and maximum weekly streams
+- Stream change, percentage growth, and stream slope
+- Active chart span and recording identity metadata
+
+Billboard outcomes, future chart performance, eligibility flags, and cohort
+labels must not be used as model inputs.
+
+## Data pipeline
+
+```mermaid
+flowchart LR
+    A["Weekly Spotify chart data"] --> C["Identity matching and review"]
+    B["Billboard Hot 100 archive"] --> C
+    C --> D["Recording master and source bridge"]
+    D --> E["8-week Spotify feature windows"]
+    D --> F["Rolling 4-in-12 Billboard outcome"]
+    E --> G["Modeling cohort"]
+    F --> G
+    G --> H["Exploratory analysis and model"]
+    G --> I["Tableau dashboard"]
+```
+
+### Recording identity
+
+Spotify URIs identify platform recordings, while Billboard data contains song
+titles and artist credits. The matching workflow combines:
+
+- Normalized exact title and artist matches
+- Human-reviewed title and credit variants
+- Explicit keep-separate decisions for covers and unrelated same-title songs
+- A source bridge that preserves the evidence behind every accepted match
+
+Multiple Spotify URIs connected to the same Billboard recording receive one
+`model_group_id`. The primary modeling sample keeps the earliest URI per group,
+preventing rereleases or alternate platform URIs from becoming duplicate
+training examples.
+
+## Repository structure
+
+```text
+music_analytics/
+├── data/
+│   ├── raw/                         # Downloaded inputs; not committed
+│   ├── processed/                   # Audit and analysis-ready CSVs
+│   └── music_analytics.duckdb       # Local analytical database; not committed
+├── scripts/
+│   ├── ingest_billboard.py
+│   ├── find_spotify_billboard_review_cases.py
+│   ├── apply_spotify_billboard_review_decisions.py
+│   ├── audit_spotify_billboard_matches.py
+│   └── build_master_tracks.py
+├── sql/
+│   ├── 01_create_tables.sql
+│   ├── 06_identify_seasonal_tracks.sql
+│   ├── 08_mainstream_success_dates.sql
+│   ├── 11_build_spotify_modeling_cohort.sql
+│   └── 12_validate_spotify_modeling_cohort.sql
+└── README.md
+```
+
+The numbered SQL directory also contains exploratory queries for chart longevity,
+catalog resurgences, sleeper-hit candidates, seasonality, and release-date review.
+
+## Key outputs
+
+| File | Grain and purpose |
+| --- | --- |
+| `master_tracks.csv` | One row per matched recording with Spotify and Billboard lifecycle metrics |
+| `master_track_source_bridge.csv` | Accepted Spotify URI-to-Billboard identity links |
+| `spotify_modeling_cohort.csv` | All 5,994 URI-level rows with eligibility and audit fields |
+| `spotify_primary_modeling_sample.csv` | Analysis-ready sample with one row per recording group |
+| `release_date_review.csv` | Manually reviewed release dates for sleeper-hit investigation |
+
+## Reproducing the cohort
+
+### Requirements
+
+- Python 3.10 or later
+- DuckDB CLI
+- Weekly US Spotify chart data saved as
+  `data/raw/spotify_weekly_us_merged.csv`
+
+The Python ingestion and identity scripts use the standard library.
+
+### 1. Download and prepare Billboard history
 
 ```bash
 python3 scripts/ingest_billboard.py
 ```
 
-The command downloads the complete public chart archive and creates:
+This downloads the public Billboard archive and creates the weekly chart-entry
+file used by the matching and SQL pipelines.
 
-- `data/processed/billboard_chart_entries.csv`: one row per song per chart week.
-- `data/processed/billboard_songs.csv`: one row per exact title/artist pair with
-  Billboard lifecycle fields.
-- `data/processed/billboard_manual_audit_sample.csv`: 40 reproducibly sampled
-  songs, stratified across eight eras and three peak-position groups. Blank
-  columns are included for manual MusicBrainz review.
+### 2. Build the recording master
 
-To download a fresh source archive instead of using the cached JSON:
-
-```bash
-python3 scripts/ingest_billboard.py --refresh
-```
-
-To write the files elsewhere:
-
-```bash
-python3 scripts/ingest_billboard.py --output-dir path/to/output
-```
-
-## Fetch MusicBrainz candidates
-
-You do not need to download the MusicBrainz database. After creating the
-Billboard audit sample, query the public MusicBrainz API for candidate recordings:
-
-```bash
-python3 scripts/fetch_musicbrainz_candidates.py --max-songs 10
-```
-
-This creates `data/processed/musicbrainz_candidates.csv`. Each Billboard song
-can have several candidate rows. Review the title, artist, first release date,
-release names and linked MusicBrainz page, then enter `accept`, `reject` or
-`uncertain` in `review_decision`.
-
-MusicBrainz asks API clients to send a meaningful user agent and limit request
-frequency. The script identifies itself and waits 1.1 seconds between searches.
-Once the trial looks useful, omit `--max-songs 10` to process all 40 audit songs.
-
-To download every MusicBrainz search result for all audit songs and create a
-separate match-count file:
-
-```bash
-python3 scripts/fetch_musicbrainz_candidates.py \
-  --all \
-  --output data/processed/musicbrainz_all_matches.csv \
-  --summary-output data/processed/musicbrainz_match_counts.csv
-```
-
-`musicbrainz_result_count` is the number of search candidates reported by
-MusicBrainz. It is not the number of candidates confirmed to be the correct
-recording. The candidate file must still be reviewed or passed through a later
-matching rule.
-
-To find deduplicated Spotify/Billboard pairs that require human review across
-the complete overlapping archive:
-
-```bash
-python3 scripts/find_spotify_billboard_review_cases.py
-```
-
-The output includes same-title records with different artist credits, titles
-shared by multiple Billboard rows in a week, and likely title variants missed
-by exact normalization. `review_decision` and `review_notes` are intentionally
-blank for manual music-domain review.
-
-## Audit Spotify-to-Billboard matching
-
-After downloading the US weekly Spotify archive to
-`data/raw/spotify_weekly_us_merged.csv`, compare four Spotify weeks with the
-Billboard charts dated two days later:
-
-```bash
-python3 scripts/audit_spotify_billboard_matches.py
-```
-
-The detailed output preserves the Spotify URI and labels title/artist matches,
-artist-credit differences, ambiguous titles and songs that simply did not
-appear on Billboard that week. The summary file reports counts by week. A
-Spotify-only row is not a failed identity match; it means there was no same-title
-Billboard record to match during that paired week.
-
-## Build the recording master table
-
-After completing `spotify_billboard_review_cases_completed.csv`, generate the
-analysis-ready recording table and its source bridge:
+The repository includes the completed review decisions. After the Spotify and
+Billboard weekly files are available, run:
 
 ```bash
 python3 scripts/build_master_tracks.py
 ```
 
-This creates:
+To regenerate ambiguous matching cases before building the master:
 
-- `data/processed/master_tracks.csv`: one row per recording observed in both
-  Spotify and Billboard, with chart-history aggregates and a `4 in 12` Top 40
-  success flag.
-- `data/processed/master_track_source_bridge.csv`: the Spotify URI-to-Billboard
-  identity links supporting each master record.
+```bash
+python3 scripts/find_spotify_billboard_review_cases.py
+```
 
-Exact title/artist matches can link across different eras, allowing older
-Billboard songs with later Spotify resurgences to remain in the analysis.
-Reviewed `y` cases merge alternate credits. Reviewed `d` cases remain separate,
-and a separate version is included only if that version occurs in both sources.
+### 3. Build the DuckDB cohort
 
-## Run the SQL analysis
-
-Install DuckDB, open a persistent local database from the repository root, and
-load the analysis tables:
+From the repository root:
 
 ```bash
 duckdb data/music_analytics.duckdb
 ```
 
-```text
+Then execute:
+
+```sql
 .read sql/01_create_tables.sql
-```
-
-The SQL analysis is organized in execution order:
-
-1. `01_create_tables.sql` imports the CSV sources.
-2. `02_data_quality_checks.sql` validates identity uniqueness and success counts.
-3. `03_longest_top_40_runs.sql` explores Billboard longevity.
-4. `04_catalog_resurgences.sql` separates older hits with later Spotify activity.
-5. `05_sleeper_hit_candidates.sql` preserves the initial debut-based exploration.
-6. `06_identify_seasonal_tracks.sql` creates the `track_seasonality` view.
-7. `07_review_seasonal_tracks.sql` audits the recurring seasonal classifications.
-8. `08_mainstream_success_dates.sql` creates the `mainstream_success_dates` view.
-9. `09_refined_sleeper_hit_candidates.sql` creates the current proxy candidate view.
-
-For the refined analysis, run the dependent views in order:
-
-```text
 .read sql/06_identify_seasonal_tracks.sql
 .read sql/08_mainstream_success_dates.sql
-.read sql/09_refined_sleeper_hit_candidates.sql
+.read sql/11_build_spotify_modeling_cohort.sql
+.read sql/12_validate_spotify_modeling_cohort.sql
 ```
 
-## Current analytical definitions
+The build exports both the full audit cohort and the deduplicated primary sample
+to `data/processed/`.
 
-**Sustained mainstream success** means at least four Billboard Top 40 appearances
-inside a rolling 12-week period. `mainstream_success_date` is the first week in
-which a recording completes that condition.
+### 4. Explore the cohort
 
-**Recurring seasonal** means at least 75% of a recording's Billboard weeks occur
-in November, December, or January across at least two holiday seasons. December
-and the following January are treated as one season.
+```sql
+SELECT
+    mainstream_success_within_52_weeks AS successful,
+    COUNT(*) AS tracks,
+    ROUND(AVG(weeks_charted_first_8), 2) AS avg_weeks_charted,
+    ROUND(AVG(best_rank_first_8), 2) AS avg_best_rank,
+    ROUND(AVG(rank_improvement_first_to_last), 2) AS avg_rank_improvement
+FROM spotify_primary_modeling_sample
+GROUP BY mainstream_success_within_52_weeks;
+```
 
-**Proxy sleeper-hit candidate** currently means a nonseasonal recording with at
-least four observed Spotify chart weeks before its Billboard debut and at least
-60 days between its first observed Spotify week and Billboard debut. Candidates
-at 90 days or more are labeled high-confidence; 60–89 days form the broader
-sensitivity group. The analysis also retains the later sustained-success date
-and the total delay from first Spotify observation to sustained success.
+## Validation
 
-This is still a proxy definition. The next enrichment step is adding release
-dates so the final delay can begin at release rather than the first observation
-in the available Spotify chart archive.
+`12_validate_spotify_modeling_cohort.sql` verifies:
 
-## Open the audit sample in Google Sheets
+- One cohort row per Spotify URI
+- One analysis row per recording group
+- Correct eight-week and 52-week window boundaries
+- No duplicate recording groups
+- No pre-prediction outcome leakage
+- No catalog-history leakage in the primary cohort
+- Expected class and persistence distributions
+- No Spotify URI linked to multiple master recordings
 
-1. Open Google Sheets and create a blank spreadsheet.
-2. Select **File > Import > Upload**.
-3. Upload `data/processed/billboard_manual_audit_sample.csv`.
-4. Choose **Replace spreadsheet** or **Insert new sheet**.
+The current build returns zero failures for these checks.
 
-The CSV is UTF-8 with a byte-order mark so names and punctuation import cleanly
-into common spreadsheet applications.
+## Project roadmap
 
-## Important limitations
+- [x] Ingest and normalize Billboard chart history
+- [x] Audit Spotify-to-Billboard identity matches
+- [x] Build a recording master and source bridge
+- [x] Define rolling sustained-success outcomes
+- [x] Construct leakage-controlled feature and outcome windows
+- [x] Build and validate the control cohort
+- [ ] Publish an exploratory-analysis notebook
+- [ ] Train interpretable and tree-based baseline models
+- [ ] Evaluate with time-based splits, PR-AUC, precision, recall, and lift
+- [ ] Export model scores for Tableau
+- [ ] Publish an interactive Tableau dashboard
 
-- `spotify_first_week` is the first observation in the available Spotify chart
-  archive, not a release date or first availability on Spotify.
-- Spotify stream totals sum the observed weekly chart values and are not lifetime
-  platform totals.
-- Exact title/artist matching is supplemented by reviewed identity decisions,
-  but unusual remasters or unreviewed credit changes can still require auditing.
-- The seasonality rule detects recurring seasonal behavior; a new holiday song
-  observed in only one season may not be flagged.
-- Release dates and genre metadata have not yet been added, so predictive
-  modeling would be premature.
+## Planned model evaluation
 
-## Data source
+Because only 2.68% of the primary cohort reaches the outcome, ordinary accuracy
+would be misleading. Model evaluation will emphasize:
 
-The chart archive is maintained at
-<https://github.com/mhollingshead/billboard-hot-100>. It contains weekly Hot 100
-chart records from 1958 onward and is updated regularly. Review the source and
-Billboard's applicable terms before redistributing raw or derived data.
+- Precision-recall AUC
+- Precision and recall among the highest-scored 5% and 10% of tracks
+- Lift over the baseline success rate
+- Calibration of predicted probabilities
+- Performance on later time periods not used for training
+
+## Limitations
+
+- `spotify_first_week` is the first appearance in the available chart archive,
+  not necessarily the recording's release date or first availability on Spotify.
+- Spotify data contains only tracks that entered the weekly US Top 200. The
+  project cannot observe listening behavior below that threshold.
+- Spotify stream totals cover observed chart weeks, not lifetime streams.
+- Identity review reduces, but cannot eliminate, errors involving remasters,
+  rereleases, changing artist credits, and similarly named songs.
+- Raw stream counts may not be directly comparable across years as Spotify usage
+  and chart methodology change.
+- Seasonal detection requires repeated Billboard activity and may miss a new
+  holiday release observed during only one season.
+- Predictive relationships do not establish that Spotify momentum causes
+  Billboard success. Promotion, radio, social media, release strategy, and
+  external events may affect both.
+
+## Data sources
+
+- Billboard Hot 100 history: [mhollingshead/billboard-hot-100](https://github.com/mhollingshead/billboard-hot-100)
+- Weekly US Spotify chart export covering December 2016 through February 2022
+- MusicBrainz API for limited release-date and recording-identity investigation
+
+Raw source files are excluded from Git. Review the original providers' terms
+before redistributing source or derived chart data.

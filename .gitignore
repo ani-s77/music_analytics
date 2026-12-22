@@ -1,0 +1,28 @@
+# Downloaded source data
+data/raw/
+
+# Generated analysis files
+data/processed/*.csv
+!data/processed/billboard_manual_audit_sample.csv
+!data/processed/spotify_billboard_review_cases_completed.csv
+!data/processed/master_tracks.csv
+!data/processed/master_track_source_bridge.csv
+!data/processed/release_date_review.csv
+!data/processed/spotify_modeling_cohort.csv
+!data/processed/spotify_primary_modeling_sample.csv
+
+# Local spreadsheet previews and convenience exports
+outputs/
+data/*.duckdb
+data/*.duckdb.wal
+
+# Python cache and local environments
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local configuration
+.env
+.DS_Store
+.vscode/
+DuckDB.session.sql
